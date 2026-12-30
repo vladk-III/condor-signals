@@ -30,6 +30,7 @@ app's passcode protects the buttons that start runs.
    - Name: `condor-signals`
    - Build command: `cd app && npm ci && npm run build:web`
    - Deploy command: `npx wrangler deploy`
+   - Turn off builds for non-production branches, so the `data` branch isn't built
 4. **Worker secrets.** In the worker's Settings > Variables and Secrets add, as
    secrets: `GITHUB_TOKEN` (the same token), `GITHUB_REPO` (`owner/name` of this
    repo) and `APP_PASSCODE` (a long passcode you make up).
