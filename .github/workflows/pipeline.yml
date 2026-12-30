@@ -1,4 +1,5 @@
 name: Pipeline
+run-name: ${{ inputs.stage || (github.event.schedule == '47 22 * * 1-5' && 'close' || 'morning') }}
 
 # Normally started by cron-job.org ('morning' at 10:00am ET, see README) or by
 # the app's buttons. The schedules below are only a backup for 'morning', because

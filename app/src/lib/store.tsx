@@ -1,12 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 
 import {
-  latestRun, loadResults, loadSettings, saveSettings, startRun,
-  type Performance, type Settings, type Stage, type Today,
+  isRunning, loadResults, loadRuns, loadSettings, saveSettings, startRun,
+  type Performance, type Run, type Settings, type Stage, type Today,
 } from './api';
 
 type Store = {
-  settings: Settings | null; today: Today | null; performance: Performance | null;
+  settings: Settings | null; today: Today | null; performance: Performance | null; runs: Run[];
   running: boolean; loading: boolean; message: string | null;
   updateSettings: (s: Settings) => Promise<void>; refresh: () => Promise<void>; start: (stage: Stage) => Promise<void>;
 };
@@ -18,6 +18,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [today, setToday] = useState<Today | null>(null);
   const [performance, setPerformance] = useState<Performance | null>(null);
+  const [runs, setRuns] = useState<Run[]>([]);
   const [running, setRunning] = useState(false);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -33,12 +34,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const [t, p, s] = await Promise.allSettled([
       loadResults<Today>(settings, 'today'),
       loadResults<Performance>(settings, 'performance'),
-      latestRun(settings),
+      loadRuns(settings),
     ]);
     if (t.status === 'fulfilled') setToday(t.value);
     else setMessage(text(t.reason));
     if (p.status === 'fulfilled') setPerformance(p.value);
-    if (s.status === 'fulfilled') setRunning(!!s.value && s.value.status !== 'completed');
+    if (s.status === 'fulfilled') {
+      setRuns(s.value);
+      setRunning(isRunning(s.value));
+    }
     setLoading(false);
   }, [settings]);
 
@@ -52,11 +56,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!running || !settings) return;
     const timer = setInterval(async () => {
       try {
-        const run = await latestRun(settings);
-        if (run && run.status !== 'completed') return;
+        const latest = await loadRuns(settings);
+        setRuns(latest);
+        if (isRunning(latest)) return;
         setRunning(false);
         await refresh();
-        if (run && run.conclusion !== 'success') {
+        if (latest[0]?.conclusion !== 'success') {
           setMessage('The last run failed, so these are the previous results. The GitHub Actions log says why.');
         }
       } catch {
@@ -84,8 +89,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo(
-    () => ({ settings, today, performance, running, loading, message, updateSettings, refresh, start }),
-    [settings, today, performance, running, loading, message, updateSettings, refresh, start]
+    () => ({ settings, today, performance, runs, running, loading, message, updateSettings, refresh, start }),
+    [settings, today, performance, runs, running, loading, message, updateSettings, refresh, start]
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

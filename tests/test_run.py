@@ -81,3 +81,12 @@ def test_impossible_forecasts_are_dropped_from_training(monkeypatch):
     assert run.training_series(None, "end_of_week").index.tolist() == [0]
     monkeypatch.setattr(run, "DROP_IMPOSSIBLE_FORECASTS", False)
     assert len(run.training_series(None, "end_of_week")) == 2
+
+
+def test_seed_spread_compares_the_latest_period_in_standard_deviations():
+    def history(shift):
+        return pd.DataFrame({"period_key": ["a", "b", "b"], "ticker": ["SPY", "SPY", "QQQ"],
+                             "forecast": [9 * shift, 0.0, shift], "predictive_std": [1.0, 0.02, 0.02]})
+    forecast_gap, width_gap = run.seed_spread([history(0.0), history(0.001), history(-0.003)])
+    assert forecast_gap == pytest.approx(0.004 / 0.02)
+    assert width_gap == 0

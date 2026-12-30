@@ -21,7 +21,18 @@ export type Forecast = {
 };
 export type Today = {
   data_date: string; forecast_at: string; priced_at: string; rr_floor: number; condors: Condor[];
-  skipped: Record<string, string>; weekly_kept: string[]; forecasts: Forecast[];
+  skipped: Record<string, string>; weekly_kept: string[]; forecasts: Forecast[]; models: Models;
+};
+
+export type Models = {
+  trained_at?: string;
+  training: Record<string, { status: string; n_rows: number; n_tickers: number; diagnostics?: string }>;
+  blend: Record<string, Blend>;
+};
+/** The check fields are missing from results made before the checks existed. */
+export type Blend = {
+  status: string; n_obs: number; label?: string; mixed?: boolean; max_spread?: number; forecast_gap?: Num;
+  width_gap?: Num; runs?: number; min_ess?: Num; coverage?: Num; last_outcome?: string;
 };
 
 export type Stats = {
@@ -37,7 +48,10 @@ export type Trade = {
   pnl: Num; split: boolean;
 };
 export type Performance = { updated: string; rr_floor: number; views: Record<string, View>; trades: Trade[] };
-export type Run = { status: string; conclusion: string | null } | null;
+export type Run = {
+  id: number; status: string; conclusion: string | null; display_title: string; event: string;
+  run_started_at: string; updated_at: string; html_url: string;
+};
 
 export const REPO = 'vladk-III/condor-signals';
 const API = `https://api.github.com/repos/${REPO}`;
@@ -74,15 +88,15 @@ export async function loadResults<T>(settings: Settings, name: 'today' | 'perfor
   return res.json();
 }
 
-export async function latestRun(settings: Settings): Promise<Run> {
-  const { workflow_runs: runs } = await (await github(settings, '/actions/workflows/pipeline.yml/runs?per_page=1')).json();
-  return runs[0] ?? null;
+/** The pipeline's latest runs, newest first. */
+export async function loadRuns(settings: Settings): Promise<Run[]> {
+  return (await (await github(settings, '/actions/workflows/pipeline.yml/runs?per_page=8')).json()).workflow_runs;
 }
+export const isRunning = (runs: Run[]) => runs.length > 0 && runs[0].status !== 'completed';
 
 export async function startRun(settings: Settings, stage: Stage) {
   if (!settings.token) throw new Error('Add your GitHub token in Settings to start runs from here.');
-  const run = await latestRun(settings);
-  if (run && run.status !== 'completed') return; // already working on it
+  if (isRunning(await loadRuns(settings))) return; // already working on it
   await github(settings, '/actions/workflows/pipeline.yml/dispatches', {
     method: 'POST', body: JSON.stringify({ ref: 'main', inputs: { stage } }),
   });

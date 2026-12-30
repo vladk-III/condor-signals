@@ -11,4 +11,5 @@ const zone = { timeZone: 'America/New_York' } as const;
 export const time = (iso: string) => `${new Date(iso).toLocaleTimeString('en-US', { ...zone, hour: 'numeric', minute: '2-digit' })} ET`;
 export const day = (date: string) =>
   new Date(`${date.slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-US', { ...zone, weekday: 'short', month: 'short', day: 'numeric' });
-export const todayET = () => new Intl.DateTimeFormat('en-CA', zone).format(new Date());
+export const dateET = (when: string | Date) => new Intl.DateTimeFormat('en-CA', zone).format(new Date(when));
+export const todayET = () => dateET(new Date());

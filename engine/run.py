@@ -65,6 +65,43 @@ def training_series(graded, horizon):
 p.build_bps_training_series = training_series
 
 
+# BPS is a particle filter, so it has no chains to mix. The equivalent question
+# is whether its random draws matter: repeat it with other seeds and compare the
+# latest forecasts. (These repeats are only a check; the forecasts use the first.)
+CHECK_SEEDS = (1, 2, 3)
+MAX_SEED_SPREAD = 0.10     # of the forecast's standard deviation
+bps_checks = {}
+_notebook_particle_filter = p.run_bps_particle_filter
+
+
+def seed_spread(histories):
+    """How far runs disagree on the latest period: the largest gap between
+    their forecasts, and between their range widths, over any ticker, both as a
+    share of the forecast's standard deviation."""
+    last = histories[0]["period_key"].max()
+    runs = [h[h["period_key"] == last].set_index("ticker") for h in histories]
+    mean, sd = (pd.concat([h[c] for h in runs], axis=1) for c in ("forecast", "predictive_std"))
+    gap = lambda x: float(((x.max(axis=1) - x.min(axis=1)) / sd.mean(axis=1)).max())  # noqa: E731
+    return gap(mean), gap(sd)
+
+
+def particle_filter(training_df, **kwargs):
+    history, state = _notebook_particle_filter(training_df, **kwargs)
+    repeats = [_notebook_particle_filter(training_df, **{**kwargs, "seed": seed, "progress_job": None})[0]
+               for seed in CHECK_SEEDS]
+    forecast_gap, width_gap = seed_spread([history, *repeats])
+    z = (history["error"] / history["predictive_std"]).abs()
+    bps_checks[kwargs["progress_label"]] = {
+        "mixed": max(forecast_gap, width_gap) <= MAX_SEED_SPREAD, "max_spread": MAX_SEED_SPREAD,
+        "forecast_gap": forecast_gap, "width_gap": width_gap, "runs": 1 + len(repeats),
+        "min_ess": float(history["ess"].min() / state["n_particles"]),
+        "coverage": float((z <= 1.645).mean()), "last_outcome": history["outcome_date"].max()}
+    return history, state
+
+
+p.run_bps_particle_filter = particle_filter
+
+
 # ---------------------------------------------------------
 # Output helpers
 # ---------------------------------------------------------
@@ -265,7 +302,10 @@ def morning():
         sys.exit(f"The newest pull is {latest}, not today ({today}) -- not trading on old data.")
     training = p.train_bayesian_models()
     predictions = p.predict_now()
+    trained_at = now_iso()
     blend = p.train_bps_blend(**BPS_SETTINGS)
+    blend = {hz: {**b, "label": p.HORIZON_LABELS[hz], **bps_checks.get(p.HORIZON_LABELS[hz], {})}
+             for hz, b in blend.items()}
     predictions = predictions.dropna(subset=["predicted_return"])
     condors, skipped = price_condors(predictions, os.environ.get("PRICE_SOURCE", "yahoo_live"))
     kept_weekly = p.log_iron_condors(condors)
@@ -273,7 +313,7 @@ def morning():
         "data_date": latest, "forecast_at": now_iso(), "priced_at": now_iso(), "rr_floor": RR_FLOOR,
         "condors": [trade_json(c) for c in condors], "skipped": skipped, "weekly_kept": kept_weekly,
         "forecasts": blended_forecasts(predictions),
-        "models": {"training": training, "blend": blend, "settings": BPS_SETTINGS}})
+        "models": {"trained_at": trained_at, "training": training, "blend": blend, "settings": BPS_SETTINGS}})
     performance_json()
 
 
