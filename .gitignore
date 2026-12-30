@@ -1,0 +1,3 @@
+models/
+rnn_predictions_log.csv
+*.tmp
