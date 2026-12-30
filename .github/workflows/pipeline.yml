@@ -1,8 +1,8 @@
 name: Pipeline
 
-# Normally started by the Cloudflare Worker: 'morning' at 10:00am ET, 'close'
-# at 4:20pm ET, and either 'morning' or 'quotes' from the app's buttons.
-# The schedules below are only a backup, because GitHub often runs them late.
+# Normally started by cron-job.org ('morning' at 10:00am ET, see README) or by
+# the app's buttons. The schedules below are only a backup for 'morning', because
+# GitHub runs them hours late; for 'close' that doesn't matter.
 on:
   workflow_dispatch:
     inputs:

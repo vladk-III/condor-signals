@@ -1,0 +1,36 @@
+name: Website
+
+# Publishes the app to GitHub Pages. Needs Settings > Pages > Source: GitHub Actions.
+on:
+  push:
+    branches: [main]
+    paths: ['app/**', '.github/workflows/website.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: website
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: app/package-lock.json }
+      - run: npm ci && npm run build:web && cp dist/index.html dist/404.html
+        working-directory: app
+        env:
+          EXPO_BASE_URL: /condor-signals
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: app/dist }
+      - id: deploy
+        uses: actions/deploy-pages@v4

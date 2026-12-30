@@ -2,39 +2,24 @@ import { useState } from 'react';
 import { Linking, Platform, StyleSheet, Text, TextInput } from 'react-native';
 
 import { Button, Card, Muted, Notice, Screen } from '@/components/ui';
-import type { Settings as Values } from '@/lib/api';
+import { REPO } from '@/lib/api';
 import { useStore } from '@/lib/store';
 import { colors } from '@/lib/theme';
 
-function Form({ initial }: { initial: Values }) {
-  const { updateSettings, today, message, loading } = useStore();
-  const [url, setUrl] = useState(initial.url);
-  const [passcode, setPasscode] = useState(initial.passcode);
+function TokenForm({ initial }: { initial: string }) {
+  const { updateSettings, message, loading } = useStore();
+  const [token, setToken] = useState(initial);
   const [saved, setSaved] = useState(false);
-  const native = Platform.OS !== 'web';
   return (
     <Card>
-      {native ? (
-        <>
-          <Text style={styles.label}>Website address</Text>
-          <TextInput
-            style={styles.input} value={url} onChangeText={setUrl} autoCapitalize="none" autoCorrect={false}
-            keyboardType="url" accessibilityLabel="Website address" placeholder="https://condor-signals.….workers.dev"
-          />
-        </>
-      ) : null}
-      <Text style={styles.label}>Passcode</Text>
+      <Text style={styles.label}>GitHub token</Text>
+      <Muted>Only needed for the Run models and Refresh quotes buttons. It is stored on this device and sent only to GitHub.</Muted>
       <TextInput
-        style={styles.input} value={passcode} onChangeText={setPasscode} secureTextEntry autoCapitalize="none"
-        accessibilityLabel="Passcode"
+        style={styles.input} value={token} onChangeText={setToken} secureTextEntry autoCapitalize="none"
+        autoCorrect={false} accessibilityLabel="GitHub token"
       />
-      <Button
-        label="Save" disabled={!passcode || (native && !url)}
-        onPress={() => updateSettings({ url, passcode }).then(() => setSaved(true))}
-      />
-      {saved && !loading ? (
-        message ? <Notice tone="bad">{message}</Notice> : today ? <Notice tone="good">Connected.</Notice> : null
-      ) : null}
+      <Button label="Save" onPress={() => updateSettings({ token: token.trim() }).then(() => setSaved(true))} />
+      {saved && !loading ? <Notice tone={message ? 'bad' : 'good'}>{message ?? 'Saved.'}</Notice> : null}
     </Card>
   );
 }
@@ -43,12 +28,15 @@ export default function Settings() {
   const { settings } = useStore();
   return (
     <Screen title="Settings">
-      {settings ? <Form initial={settings} /> : null}
+      {settings ? <TokenForm initial={settings.token} /> : null}
       {Platform.OS === 'web' ? (
         <Card>
           <Text style={styles.label}>Android app</Text>
           <Muted>Open this page on your phone and download it. Android will ask you to allow installing from the browser.</Muted>
-          <Button label="Download APK" quiet onPress={() => Linking.openURL('/download')} />
+          <Button
+            label="Download APK" quiet
+            onPress={() => Linking.openURL(`https://github.com/${REPO}/releases/latest/download/condor-signals.apk`)}
+          />
         </Card>
       ) : null}
     </Screen>

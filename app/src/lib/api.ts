@@ -1,5 +1,4 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
 
 export type Stage = 'morning' | 'quotes';
 export type Signal = 'TRADE' | 'CAUTION' | 'SKIP';
@@ -38,26 +37,53 @@ export type Trade = {
   pnl: Num; split: boolean;
 };
 export type Performance = { updated: string; rr_floor: number; views: Record<string, View>; trades: Trade[] };
-export type Run = { status: string; conclusion: string | null; started_at: string } | null;
+export type Run = { status: string; conclusion: string | null } | null;
 
-// The website is served by the API itself; the Android app needs the address.
-const DEFAULT_URL = Platform.OS === 'web' ? '' : (process.env.EXPO_PUBLIC_API_URL ?? '');
+export const REPO = 'vladk-III/condor-signals';
+const API = `https://api.github.com/repos/${REPO}`;
 
-export type Settings = { url: string; passcode: string };
+/** Results are public; the GitHub token is only needed to start runs. */
+export type Settings = { token: string };
 
 export async function loadSettings(): Promise<Settings> {
-  const saved = await AsyncStorage.getItem('settings');
-  return { url: DEFAULT_URL, passcode: '', ...(saved ? JSON.parse(saved) : {}) };
+  return { token: (await AsyncStorage.getItem('github-token')) ?? '' };
 }
-export const saveSettings = (s: Settings) => AsyncStorage.setItem('settings', JSON.stringify(s));
+export const saveSettings = (s: Settings) => AsyncStorage.setItem('github-token', s.token);
 
-export async function call<T>(settings: Settings, path: string, body?: object): Promise<T> {
-  const res = await fetch(settings.url.trim().replace(/\/+$/, '') + path, {
-    method: body ? 'POST' : 'GET',
-    headers: { Authorization: `Bearer ${settings.passcode}` },
-    body: body && JSON.stringify(body),
+async function github({ token }: Settings, path: string, init: { method?: string; body?: string; accept?: string } = {}) {
+  const res = await fetch(API + path, {
+    method: init.method,
+    body: init.body,
+    cache: 'no-store',
+    headers: {
+      Accept: init.accept ?? 'application/vnd.github+json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
   });
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data) throw new Error(data?.error ?? `The server did not answer properly (${res.status}).`);
-  return data;
+  if (res.ok) return res;
+  if (res.status === 401) throw new Error('GitHub rejected the token. It may have expired; add a new one in Settings.');
+  if (res.headers.get('x-ratelimit-remaining') === '0') {
+    throw new Error('Too many requests to GitHub. Try again within the hour, or add a token in Settings.');
+  }
+  if (init.method === 'POST') throw new Error("The token isn't allowed to start runs. It needs Actions: read and write.");
+  throw new Error(res.status === 404 ? 'No results yet. Run the models first.' : `GitHub returned an error (${res.status}).`);
+}
+
+export async function loadResults<T>(settings: Settings, name: 'today' | 'performance'): Promise<T> {
+  const res = await github(settings, `/contents/app/${name}.json?ref=data`, { accept: 'application/vnd.github.raw+json' });
+  return res.json();
+}
+
+export async function latestRun(settings: Settings): Promise<Run> {
+  const { workflow_runs: runs } = await (await github(settings, '/actions/workflows/pipeline.yml/runs?per_page=1')).json();
+  return runs[0] ?? null;
+}
+
+export async function startRun(settings: Settings, stage: Stage) {
+  if (!settings.token) throw new Error('Add your GitHub token in Settings to start runs from here.');
+  const run = await latestRun(settings);
+  if (run && run.status !== 'completed') return; // already working on it
+  await github(settings, '/actions/workflows/pipeline.yml/dispatches', {
+    method: 'POST', body: JSON.stringify({ ref: 'main', inputs: { stage } }),
+  });
 }

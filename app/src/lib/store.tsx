@@ -1,6 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 
-import { call, loadSettings, saveSettings, type Performance, type Run, type Settings, type Stage, type Today } from './api';
+import {
+  latestRun, loadResults, loadSettings, saveSettings, startRun,
+  type Performance, type Settings, type Stage, type Today,
+} from './api';
 
 type Store = {
   settings: Settings | null; today: Today | null; performance: Performance | null;
@@ -8,7 +11,7 @@ type Store = {
   updateSettings: (s: Settings) => Promise<void>; refresh: () => Promise<void>; start: (stage: Stage) => Promise<void>;
 };
 const Context = createContext<Store | null>(null);
-const POLL_MS = 15_000;
+const POLL_MS = 20_000;
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function StoreProvider({ children }: { children: ReactNode }) {
@@ -24,18 +27,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refresh = useCallback(async () => {
-    if (!settings?.passcode) return;
+    if (!settings) return;
     setLoading(true);
     setMessage(null);
     const [t, p, s] = await Promise.allSettled([
-      call<Today>(settings, '/api/today'),
-      call<Performance>(settings, '/api/performance'),
-      call<{ run: Run }>(settings, '/api/status'),
+      loadResults<Today>(settings, 'today'),
+      loadResults<Performance>(settings, 'performance'),
+      latestRun(settings),
     ]);
     if (t.status === 'fulfilled') setToday(t.value);
     else setMessage(text(t.reason));
     if (p.status === 'fulfilled') setPerformance(p.value);
-    if (s.status === 'fulfilled') setRunning(!!s.value.run && s.value.run.status !== 'completed');
+    if (s.status === 'fulfilled') setRunning(!!s.value && s.value.status !== 'completed');
     setLoading(false);
   }, [settings]);
 
@@ -49,7 +52,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!running || !settings) return;
     const timer = setInterval(async () => {
       try {
-        const { run } = await call<{ run: Run }>(settings, '/api/status');
+        const run = await latestRun(settings);
         if (run && run.status !== 'completed') return;
         setRunning(false);
         await refresh();
@@ -67,7 +70,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!settings) return;
     setMessage(null);
     try {
-      await call(settings, '/api/run', { stage });
+      await startRun(settings, stage);
       // GitHub takes a few seconds to list a new run; polling starts after that.
       setRunning(true);
     } catch (e) {

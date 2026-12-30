@@ -39,10 +39,10 @@ if os.environ.get("DATA_DIR"):
 # The settings used in the notebook.
 BPS_SETTINGS = {"beta": 0.90, "delta": 0.90, "n_particles": 2000, "burn_in": 0}
 # On 2026-08-31 the Hierarchical model logged impossible weekly forecasts (GLD
-# down 1,700%), which still make every weekly range several times too wide.
+# down 1,700%), which made every weekly range several times too wide.
 # True leaves out of BPS training any forecast beyond MAX_FORECAST expected
 # moves; False trains exactly as the notebook does.
-DROP_IMPOSSIBLE_FORECASTS = False
+DROP_IMPOSSIBLE_FORECASTS = True
 MAX_FORECAST = 10
 RR_FLOOR = 0.11            # the "Reward/Risk >= 0.11" rule
 TODAY_JSON = os.path.join(STATE, "app", "today.json")

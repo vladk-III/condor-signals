@@ -8,5 +8,3 @@ app/.expo/
 app/android/
 app/ios/
 app/expo-env.d.ts
-.wrangler/
-.dev.vars

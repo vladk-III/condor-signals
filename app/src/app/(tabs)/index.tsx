@@ -9,17 +9,8 @@ import { useStore } from '@/lib/store';
 type Filter = 'all' | 'daily' | 'weekly';
 
 export default function Signals() {
-  const { settings, today, running, message, start } = useStore();
+  const { today, running, message, start } = useStore();
   const [filter, setFilter] = useState<Filter>('all');
-  if (!settings) return null;
-  if (!settings.passcode) {
-    return (
-      <Screen title="Signals">
-        <Notice tone="warn">Enter your passcode in Settings to connect.</Notice>
-      </Screen>
-    );
-  }
-
   const stale = !!today && today.data_date !== todayET();
   const condors = today?.condors.filter((c) => filter === 'all' || c.tenor === filter) ?? [];
   const trades = condors.filter((c) => c.signal === 'TRADE').length;

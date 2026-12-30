@@ -74,10 +74,10 @@ def test_logged_condor_is_settled_and_tracked():
     assert seventy["total"] == pytest.approx(90 - 200)
 
 
-def test_impossible_forecasts_are_dropped_only_when_switched_on(monkeypatch):
+def test_impossible_forecasts_are_dropped_from_training(monkeypatch):
     rows = pd.DataFrame({a: [0.5, -0.2] for a in p.BPS_CORE_AGENTS})
     rows.loc[1, p.BPS_CORE_AGENTS[0]] = -597.7
     monkeypatch.setattr(run, "_notebook_training_series", lambda *_: rows)
-    assert len(run.training_series(None, "end_of_week")) == 2
-    monkeypatch.setattr(run, "DROP_IMPOSSIBLE_FORECASTS", True)
     assert run.training_series(None, "end_of_week").index.tolist() == [0]
+    monkeypatch.setattr(run, "DROP_IMPOSSIBLE_FORECASTS", False)
+    assert len(run.training_series(None, "end_of_week")) == 2
