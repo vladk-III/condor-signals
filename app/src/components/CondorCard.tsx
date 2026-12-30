@@ -15,6 +15,12 @@ export function CondorCard({ condor, floor }: { condor: Condor; floor: number })
   const [level, setLevel] = useState(levelKey(condor.coverage));
   const levels = [condor, ...condor.other_levels].sort((a, b) => b.coverage - a.coverage);
   const shown = levels.find((l) => levelKey(l.coverage) === level) ?? condor;
+  const notes = [
+    condor.earnings_date && `Earnings ${day(condor.earnings_date)}, before expiry`,
+    condor.exdiv_date && `Ex-dividend ${day(condor.exdiv_date)}: the short call can be assigned early`,
+    shown.quote_flag,
+    !condor.matches_forecast_expiry && "The forecast's own expiry was not listed; this is the nearest one",
+  ].filter((note): note is string => !!note);
 
   return (
     <Card>
@@ -28,8 +34,10 @@ export function CondorCard({ condor, floor }: { condor: Condor; floor: number })
         <View style={{ alignItems: 'flex-end', gap: 4 }}>
           <Badge tone={TONE[shown.signal]}>{shown.signal}</Badge>
           <Text style={styles.credit}>{`${money(shown.credit)} credit`}</Text>
+          <Text style={styles.credit}>{`${ratio(shown.reward_risk)} reward/risk`}</Text>
         </View>
       </Pressable>
+      {notes.map((note) => <Text key={note} style={styles.note}>{`⚠ ${note}`}</Text>)}
 
       {open ? (
         <>
@@ -62,10 +70,6 @@ export function CondorCard({ condor, floor }: { condor: Condor; floor: number })
             ]}
           />
           <Muted>{`${shown.flag} · ${shown.clears_floor ? 'clears' : 'below'} the ${floor.toFixed(2)} reward/risk rule`}</Muted>
-          {condor.earnings_date ? <Muted>{`⚠ Earnings ${day(condor.earnings_date)}, before expiry`}</Muted> : null}
-          {condor.exdiv_date ? <Muted>{`⚠ Ex-dividend ${day(condor.exdiv_date)}: the short call can be assigned early`}</Muted> : null}
-          {shown.quote_flag ? <Muted>{`⚠ ${shown.quote_flag}`}</Muted> : null}
-          {condor.matches_forecast_expiry ? null : <Muted>⚠ The forecast&apos;s own expiry was not listed; this is the nearest one.</Muted>}
         </>
       ) : null}
     </Card>
@@ -76,6 +80,7 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   ticker: { fontSize: 20, fontWeight: '700', color: colors.ink },
   credit: { color: colors.ink, fontWeight: '600' },
+  note: { color: colors.warn, fontSize: 14, lineHeight: 20 },
   legs: { borderTopWidth: 1, borderColor: colors.line },
   leg: { flexDirection: 'row', paddingVertical: 8, borderBottomWidth: 1, borderColor: colors.line },
   action: { width: 56, fontWeight: '700' },
