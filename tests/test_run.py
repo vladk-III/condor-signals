@@ -1,0 +1,83 @@
+"""Runs against synthetic condors; no network, no training."""
+import json
+import os
+import sys
+import tempfile
+
+import numpy as np
+import pandas as pd
+import pytest
+
+os.environ["STOCK_PREDICTOR_PERSIST_DIR"] = tempfile.mkdtemp()
+os.environ["WORK_DIR"] = tempfile.mkdtemp()
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "engine"))
+import run  # noqa: E402
+
+p = run.p
+
+
+def condor(credit, sd=3.04, **extra):
+    legs = {n: {"strike": k, "premium": 1.0} for n, k in
+            [("Long Put", 90.0), ("Short Put", 95.0), ("Short Call", 105.0), ("Long Call", 110.0)]}
+    c = {"legs": legs, "net_credit": credit, "max_loss": 5 - credit, "coverage": 0.9, "mid_credit": credit,
+         "natural_credit": credit, "ci_low": 95.0, "ci_high": 105.0, "lower_breakeven": 95 - credit,
+         "upper_breakeven": 105 + credit, "ticker": "SPY", "tenor": "daily", "dte": 1,
+         "expiration_date": "2026-12-30", "spot_at_trade": 100.0, "trade_time": "2026-12-29T10:05",
+         "source": "yahoo_live", "model_name": p.IC_TRADE_MODEL, "period_key": "2026-12-29", "snapshot_date": "2026-12-29", **extra}
+    c["expected_value"], c["p_full_credit"], _ = p.condor_expected_value(c, 100, sd)
+    return c
+
+
+def test_trade_needs_both_rules():
+    assert run.signal(condor(0.60))[0] == "TRADE"        # R 0.136, clears both
+    assert run.signal(condor(0.40))[0] == "SKIP"         # ✓ flag, but R 0.087 < 0.11
+    assert run.signal(condor(0.40))[1].startswith("✓")
+    assert run.signal(condor(0.60, sd=6))[0] == "SKIP"   # R clears the floor, EV negative
+    assert run.signal(condor(0.60, earnings_date="2026-12-30"))[0] == "CAUTION"
+
+
+@pytest.mark.parametrize("sd", [2.0, 3.04, 4.0, 5.0])
+def test_min_credit_is_the_exact_boundary(sd):
+    cents = run.min_credit(condor(0.60, sd=sd))
+    assert run.signal(condor(cents / 100, sd=sd))[0] == "TRADE"
+    assert run.signal(condor((cents - 1) / 100, sd=sd))[0] != "TRADE"
+
+
+def test_drawdown_counts_a_first_loss():
+    d = pd.DataFrame({"period_key": list("abcd"), "pnl": [-20.0, 50, -45, 30], "credit": 10.0, "risk": 90.0,
+                      "in_range": True, "kept_full_credit": True})
+    assert run.stats(d)["max_drawdown"] == -45
+    assert run.stats(d.head(1))["max_drawdown"] == -20
+    assert run.stats(d.iloc[[1]])["max_drawdown"] == 0
+
+
+def test_json_has_no_nan():
+    assert json.dumps(run.clean({"a": np.nan, "b": np.float64(1.5), "c": [np.inf], "d": np.bool_(True)}),
+                      allow_nan=False) == '{"a": null, "b": 1.5, "c": [null], "d": true}'
+
+
+def test_logged_condor_is_settled_and_tracked():
+    c = condor(0.60)
+    shadow = {**condor(0.90), "model_name": p._coverage_model_name(0.7, p.IC_TRADE_MODEL),
+              "baseline_for": p.IC_TRADE_MODEL, "coverage": 0.7}
+    p.log_iron_condors([{**c, "shadows": [shadow], "baselines": []},
+                        {**condor(0.60), "ticker": "QQQ", "shadows": [], "baselines": []}])
+    p.write_table(p.CLOSES_CSV, pd.DataFrame([["SPY", "2026-12-30", 107.0, 0, 0]], columns=p.CLOSES_COLUMNS))
+    run.performance_json()
+    out = json.load(open(run.PERFORMANCE_JSON))
+    spy, qqq = {t["ticker"]: t for t in out["trades"]}["SPY"], {t["ticker"]: t for t in out["trades"]}["QQQ"]
+    assert spy["pnl"] == pytest.approx(60 - 200)          # $2 past the short call
+    assert qqq["pnl"] is None                             # still pending
+    floor = next(s for s in out["views"]["traded"]["strategies"] if s["rule"] == "rr_floor")
+    assert (floor["n"], floor["total"], floor["max_drawdown"]) == (1, pytest.approx(-140), pytest.approx(-140))
+    seventy = next(s for s in out["views"]["0.7"]["strategies"] if s["rule"] == "all")
+    assert seventy["total"] == pytest.approx(90 - 200)
+
+
+def test_impossible_forecasts_are_dropped_only_when_switched_on(monkeypatch):
+    rows = pd.DataFrame({a: [0.5, -0.2] for a in p.BPS_CORE_AGENTS})
+    rows.loc[1, p.BPS_CORE_AGENTS[0]] = -597.7
+    monkeypatch.setattr(run, "_notebook_training_series", lambda *_: rows)
+    assert len(run.training_series(None, "end_of_week")) == 2
+    monkeypatch.setattr(run, "DROP_IMPOSSIBLE_FORECASTS", True)
+    assert run.training_series(None, "end_of_week").index.tolist() == [0]

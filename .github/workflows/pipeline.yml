@@ -1,0 +1,107 @@
+name: Pipeline
+
+# Normally started by the Cloudflare Worker: 'morning' at 10:00am ET, 'close'
+# at 4:20pm ET, and either 'morning' or 'quotes' from the app's buttons.
+# The schedules below are only a backup, because GitHub often runs them late.
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        type: choice
+        options: [morning, quotes, close]
+        default: morning
+  schedule:
+    - cron: '17 15,16,17 * * 1-5'   # morning, skipped once today's forecasts exist
+    - cron: '47 22 * * 1-5'         # close
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pipeline
+  cancel-in-progress: false
+
+env:
+  STAGE: ${{ inputs.stage || (github.event.schedule == '47 22 * * 1-5' && 'close' || 'morning') }}
+  STOCK_PREDICTOR_PERSIST_DIR: ${{ github.workspace }}/state
+  WORK_DIR: ${{ github.workspace }}/work
+  DATA_DIR: ${{ github.workspace }}/collector
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # Logs and app files live on their own branch, so saving them doesn't
+      # redeploy the website. The first run creates it from seed/.
+      - name: Get the logs
+        run: |
+          found=0; git ls-remote --exit-code --heads origin data > /dev/null || found=$?
+          if [ "$found" = 0 ]; then
+            git fetch -q --depth 1 origin data
+            git worktree add -q --detach state FETCH_HEAD
+          elif [ "$found" = 2 ]; then
+            git worktree add -q --orphan -b data state
+            cp seed/*.csv state/
+          else
+            exit "$found"
+          fi
+
+      - name: Is there anything to do?
+        id: check
+        env:
+          BACKUP: ${{ github.event_name == 'schedule' }}
+        run: |
+          today=$(TZ=America/New_York date +%F)
+          have=$(jq -r '.data_date // empty' state/app/today.json 2>/dev/null || true)
+          if [ "$BACKUP" = true ] && [ "$STAGE" = morning ] && [ "$have" = "$today" ]; then
+            echo "Today's forecasts already exist."; echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.go == 'true'
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - if: steps.check.outputs.go == 'true'
+        run: pip install -q -r requirements.txt
+
+      - name: Get today's collected data
+        if: steps.check.outputs.go == 'true' && env.STAGE != 'quotes'
+        env:
+          GH_TOKEN: ${{ secrets.COLLECTOR_TOKEN }}
+          COLLECTOR: vladk-III/Options
+        run: |
+          today=$(TZ=America/New_York date +%F)
+          git clone -q --depth 1 "https://github.com/$COLLECTOR" collector
+          have() { grep -q ",$today," collector/daily_data.csv; }
+          if [ "$STAGE" = morning ] && ! have; then
+            echo "No pull for $today yet -- starting the collector."
+            gh api "repos/$COLLECTOR/actions/workflows/collect.yml/dispatches" -f ref=main
+            for _ in $(seq 60); do
+              sleep 15
+              git -C collector pull -q
+              if have; then break; fi
+            done
+            have || { echo "::error::The collector produced no data for $today (market holiday, or it failed)."; exit 1; }
+          fi
+
+      - name: Run ${{ env.STAGE }}
+        if: steps.check.outputs.go == 'true'
+        run: python engine/run.py "$STAGE"
+
+      - name: Save
+        if: steps.check.outputs.go == 'true'
+        working-directory: state
+        run: |
+          printf 'models/\nrnn_predictions_log.csv\n*.tmp\n' > .gitignore
+          git config user.name "condor-bot"
+          git config user.email "actions@github.com"
+          git add -A
+          git diff --staged --quiet || git commit -qm "$STAGE $(TZ=America/New_York date +'%F %H:%M ET') [skip ci]"
+          git push -q origin HEAD:refs/heads/data

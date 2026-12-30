@@ -1,0 +1,23 @@
+{
+  "expo": {
+    "name": "Condor Signals",
+    "slug": "condor-signals",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "scheme": "condorsignals",
+    "userInterfaceStyle": "light",
+    "backgroundColor": "#F7F2E8",
+    "android": {
+      "package": "com.vladk.condorsignals",
+      "adaptiveIcon": { "backgroundColor": "#5A4636", "foregroundImage": "./assets/icon-foreground.png" },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": { "output": "single", "favicon": "./assets/icon.png" },
+    "plugins": [
+      "expo-router",
+      ["expo-splash-screen", { "backgroundColor": "#F7F2E8", "image": "./assets/icon.png", "imageWidth": 96 }]
+    ],
+    "experiments": { "typedRoutes": true }
+  }
+}

@@ -1,0 +1,12 @@
+/state/
+/work/
+node_modules/
+__pycache__/
+.pytest_cache/
+app/dist/
+app/.expo/
+app/android/
+app/ios/
+app/expo-env.d.ts
+.wrangler/
+.dev.vars
