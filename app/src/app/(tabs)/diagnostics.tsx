@@ -54,7 +54,7 @@ function BlendCard({ name, blend }: { name: string; blend: Blend }) {
           items={[
             ['Forecast shift', pct(blend.forecast_gap)], ['Range shift', pct(blend.width_gap)],
             ['Pass mark', `≤ ${pct(blend.max_spread)}`], ['Inside 90% range', pct(blend.coverage)],
-            ['Lowest ESS', pct(blend.min_ess)], ['Runs compared', String(blend.runs)],
+            ['Lowest ESS', pct(blend.min_ess)], ['Runs averaged', String(blend.runs)],
           ]}
         />
       ) : null}
@@ -100,9 +100,8 @@ export default function Diagnostics() {
 
       <Heading>BPS blend</Heading>
       <Muted>
-        BPS has no chains, so it is repeated with different random seeds. Shift is the most any ticker&apos;s forecast or
-        range moved between repeats, as a share of the forecast&apos;s standard deviation. A large shift means part of the
-        forecast is luck of the draw.
+        BPS has no chains, so each blend averages several runs with different random seeds. Shift is about how far other
+        seeds would move any ticker&apos;s forecast or range, as a share of the forecast&apos;s standard deviation.
       </Muted>
       {blends.map(([name, blend]) => <BlendCard key={name} name={name} blend={blend} />)}
 

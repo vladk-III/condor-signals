@@ -55,8 +55,22 @@ STRATEGIES = p.PERF_STRATEGIES[:-1] + [("rr_floor", f"Reward/Risk ≥ {RR_FLOOR:
 _notebook_training_series = p.build_bps_training_series
 
 
+def logged_too_late(d):
+    """True where the saved forecast was made on or after its outcome's day.
+    In the notebook, a Friday run overwrote Monday's weekly forecast with one
+    trained on that Friday's price, so it isn't a forecast at all."""
+    log = p.read_table(p.PRED_LOG_CSV)
+    key = ["ticker", "horizon", "period_key"]
+    made = pd.to_datetime(log["run_timestamp"], format="mixed", utc=True).dt.tz_convert(p.ET)
+    made = made.dt.strftime("%Y-%m-%d").groupby([log[k].astype(str) for k in key]).max()
+    made = made.reindex(pd.MultiIndex.from_frame(d[key].astype(str))).to_numpy(dtype=object)
+    return pd.Series(made, d.index).fillna("") >= d["outcome_date"].astype(str)
+
+
 def training_series(graded, horizon):
     rows = _notebook_training_series(graded, horizon)
+    if horizon == "end_of_week" and not rows.empty:
+        rows = rows[~logged_too_late(rows.assign(horizon=horizon))].reset_index(drop=True)
     if not DROP_IMPOSSIBLE_FORECASTS or rows.empty:
         return rows
     return rows[rows[p.BPS_CORE_AGENTS].abs().max(axis=1) <= MAX_FORECAST].reset_index(drop=True)
@@ -65,18 +79,44 @@ def training_series(graded, horizon):
 p.build_bps_training_series = training_series
 
 
-# BPS is a particle filter, so it has no chains to mix. The equivalent question
-# is whether its random draws matter: repeat it with other seeds and compare the
-# latest forecasts. (These repeats are only a check; the forecasts use the first.)
-CHECK_SEEDS = (1, 2, 3)
+# One BPS run's forecast depends noticeably on its random seed, so each blend is
+# BPS_RUNS runs pooled into one: all their particles, each run counting equally.
+BPS_RUNS = 16
+CHECK_GROUPS = 4
 MAX_SEED_SPREAD = 0.10     # of the forecast's standard deviation
 bps_checks = {}
 _notebook_particle_filter = p.run_bps_particle_filter
 
 
+def pool_histories(histories):
+    """The history a pooled blend would have had: average forecast, and a
+    variance that adds how much the runs disagree."""
+    out = histories[0].copy()
+    stack = lambda c: np.stack([h[c].to_numpy(float) for h in histories])  # noqa: E731
+    for c in ("forecast", "forecast_vol_units", "variance", "intercept",
+              *(c for c in out if c.startswith("weight_"))):
+        out[c] = stack(c).mean(axis=0)
+    out["predictive_std"] = np.sqrt((stack("predictive_std") ** 2).mean(axis=0) + stack("forecast").var(axis=0))
+    out["ess"] = len(histories) ** 2 / (1 / stack("ess")).sum(axis=0)
+    out["error"] = out["actual"] - out["forecast"]
+    out["predicted_price"] = out["start_price"] * (1 + out["forecast"])
+    out["ci_low_price"] = out["start_price"] * (1 + out["forecast"] - 1.645 * out["predictive_std"])
+    out["ci_high_price"] = out["start_price"] * (1 + out["forecast"] + 1.645 * out["predictive_std"])
+    return out
+
+
+def pool_states(states):
+    out = dict(states[0])
+    for c in ("m_particles", "C_particles", "S_particles", "n_particles_state"):
+        out[c] = np.concatenate([s[c] for s in states])
+    out["weights"] = np.concatenate([s["weights"] for s in states]) / len(states)
+    out["n_particles"] = sum(s["n_particles"] for s in states)
+    return out
+
+
 def seed_spread(histories):
-    """How far runs disagree on the latest period: the largest gap between
-    their forecasts, and between their range widths, over any ticker, both as a
+    """How far forecasts disagree on the latest period: the largest gap between
+    their means, and between their range widths, over any ticker, both as a
     share of the forecast's standard deviation."""
     last = histories[0]["period_key"].max()
     runs = [h[h["period_key"] == last].set_index("ticker") for h in histories]
@@ -86,14 +126,19 @@ def seed_spread(histories):
 
 
 def particle_filter(training_df, **kwargs):
-    history, state = _notebook_particle_filter(training_df, **kwargs)
-    repeats = [_notebook_particle_filter(training_df, **{**kwargs, "seed": seed, "progress_job": None})[0]
-               for seed in CHECK_SEEDS]
-    forecast_gap, width_gap = seed_spread([history, *repeats])
+    runs = [_notebook_particle_filter(training_df, **{**kwargs, "seed": 42 + i,
+                                                      "progress_job": None if i else kwargs.get("progress_job")})
+            for i in range(BPS_RUNS)]
+    histories, states = zip(*runs)
+    history, state = pool_histories(histories), pool_states(states)
+    # Would other seeds give the same pooled forecast? Compare separate groups of
+    # runs; a group's random error is sqrt(CHECK_GROUPS) times the whole pool's.
+    groups = [pool_histories(histories[i::CHECK_GROUPS]) for i in range(CHECK_GROUPS)]
+    forecast_gap, width_gap = (g / CHECK_GROUPS ** 0.5 for g in seed_spread(groups))
     z = (history["error"] / history["predictive_std"]).abs()
     bps_checks[kwargs["progress_label"]] = {
         "mixed": max(forecast_gap, width_gap) <= MAX_SEED_SPREAD, "max_spread": MAX_SEED_SPREAD,
-        "forecast_gap": forecast_gap, "width_gap": width_gap, "runs": 1 + len(repeats),
+        "forecast_gap": forecast_gap, "width_gap": width_gap, "runs": BPS_RUNS,
         "min_ess": float(history["ess"].min() / state["n_particles"]),
         "coverage": float((z <= 1.645).mean()), "last_outcome": history["outcome_date"].max()}
     return history, state
@@ -200,6 +245,19 @@ def price_condors(predictions, source):
     return condors, skipped
 
 
+def predict():
+    """predict_now(), but a week's first saved forecast is kept, like its first
+    trade. Today's signals still use the new forecast."""
+    key = ["model_name", "ticker", "horizon", "period_key"]
+    before = p.read_table(p.PRED_LOG_CSV)
+    predictions = p.predict_now()
+    if not before.empty:
+        weekly = before[before["horizon"] == "end_of_week"]
+        log = pd.concat([weekly, p.read_table(p.PRED_LOG_CSV)], ignore_index=True)
+        p.write_table(p.PRED_LOG_CSV, log[~log.duplicated(key)])
+    return predictions
+
+
 def blended_forecasts(predictions):
     """One BPS forecast per ticker, saved so 'quotes' can re-price without
     the trained models."""
@@ -243,18 +301,6 @@ def error_stats(d):
     return {"n": len(d), "error": float(error.mean()),
             "direction": float((d["predicted_return"] > 0).eq(d["actual_return"] > 0)[moved].mean()),
             "inside": float(inside.mean())}
-
-
-def logged_too_late(d):
-    """True where the saved forecast was made on or after its outcome's day.
-    Each Friday's run overwrites Monday's weekly forecast with one trained on
-    that Friday's price, so it isn't a forecast at all."""
-    log = p.read_table(p.PRED_LOG_CSV)
-    key = ["ticker", "horizon", "period_key"]
-    made = pd.to_datetime(log["run_timestamp"], format="mixed", utc=True).dt.tz_convert(p.ET)
-    made = made.dt.strftime("%Y-%m-%d").groupby([log[k].astype(str) for k in key]).max()
-    made = made.reindex(pd.MultiIndex.from_frame(d[key].astype(str))).to_numpy(dtype=object)
-    return pd.Series(made, d.index).fillna("") >= d["outcome_date"].astype(str)
 
 
 def forecast_accuracy(limit=100):
@@ -357,7 +403,7 @@ def morning():
     if latest != today.isoformat() and not os.environ.get("ALLOW_STALE"):
         sys.exit(f"The newest pull is {latest}, not today ({today}) -- not trading on old data.")
     training = p.train_bayesian_models()
-    predictions = p.predict_now()
+    predictions = predict()
     trained_at = now_iso()
     blend = p.train_bps_blend(**BPS_SETTINGS)
     blend = {hz: {**b, "label": p.HORIZON_LABELS[hz], **bps_checks.get(p.HORIZON_LABELS[hz], {})}

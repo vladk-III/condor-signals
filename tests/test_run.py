@@ -103,6 +103,7 @@ def test_impossible_forecasts_are_dropped_from_training(monkeypatch):
     rows = pd.DataFrame({a: [0.5, -0.2] for a in p.BPS_CORE_AGENTS})
     rows.loc[1, p.BPS_CORE_AGENTS[0]] = -597.7
     monkeypatch.setattr(run, "_notebook_training_series", lambda *_: rows)
+    monkeypatch.setattr(run, "logged_too_late", lambda d: pd.Series(False, d.index))
     assert run.training_series(None, "end_of_week").index.tolist() == [0]
     monkeypatch.setattr(run, "DROP_IMPOSSIBLE_FORECASTS", False)
     assert len(run.training_series(None, "end_of_week")) == 2
@@ -115,3 +116,42 @@ def test_seed_spread_compares_the_latest_period_in_standard_deviations():
     forecast_gap, width_gap = run.seed_spread([history(0.0), history(0.001), history(-0.003)])
     assert forecast_gap == pytest.approx(0.004 / 0.02)
     assert width_gap == 0
+
+
+def test_weekly_training_leaves_out_forecasts_saved_after_the_outcome(monkeypatch):
+    rows = pd.DataFrame({"ticker": ["SPY", "SPY"], "period_key": ["2026-10-19", "2026-10-26"],
+                         "outcome_date": ["2026-10-23", "2026-10-30"], **{a: [0.1, 0.1] for a in p.BPS_CORE_AGENTS}})
+    monkeypatch.setattr(run, "_notebook_training_series", lambda *_: rows)
+    monkeypatch.setattr(p, "read_table", lambda _: pd.DataFrame(
+        {"ticker": "SPY", "horizon": "end_of_week", "period_key": rows["period_key"],
+         "run_timestamp": ["2026-10-23T15:17:34+00:00", "2026-10-26T14:44:57+00:00"]}))
+    assert run.training_series(None, "end_of_week")["period_key"].tolist() == ["2026-10-26"]
+    assert len(run.training_series(None, "next_day")) == 2   # daily training is unchanged
+
+
+def test_first_weekly_forecast_is_kept_and_daily_ones_are_replaced(monkeypatch):
+    def log(price, week="2026-12-28"):
+        return pd.DataFrame([{"model_name": "GP", "ticker": "XOM", "horizon": h, "period_key": k, "predicted_price": price}
+                             for h, k in (("end_of_week", week), ("next_day", "2026-12-30"))])
+    p.write_table(p.PRED_LOG_CSV, log(1.0))
+    monkeypatch.setattr(p, "predict_now", lambda: p.write_table(p.PRED_LOG_CSV, log(2.0)) or "today's")
+    assert run.predict() == "today's"
+    saved = p.read_table(p.PRED_LOG_CSV).set_index("horizon")["predicted_price"]
+    assert saved.to_dict() == {"end_of_week": 1.0, "next_day": 2.0}
+    monkeypatch.setattr(p, "predict_now", lambda: p.write_table(
+        p.PRED_LOG_CSV, pd.concat([p.read_table(p.PRED_LOG_CSV), log(3.0, "2027-01-04").head(1)])))
+    run.predict()
+    weekly = p.read_table(p.PRED_LOG_CSV).query("horizon == 'end_of_week'")
+    assert dict(zip(weekly["period_key"], weekly["predicted_price"])) == {"2026-12-28": 1.0, "2027-01-04": 3.0}
+
+
+def test_pooling_averages_runs_and_adds_their_disagreement():
+    def history(forecast):
+        return pd.DataFrame({"start_price": [100.0], "actual": [0.0], "ess": [1000.0], "predictive_std": [0.03],
+                             "forecast": [forecast], **{c: [0.0] for c in ("forecast_vol_units", "variance", "intercept")}})
+    h = run.pool_histories([history(-0.04), history(0.04)]).iloc[0]
+    assert (h["forecast"], h["predictive_std"], h["ess"]) == (0, pytest.approx(0.05), pytest.approx(2000))
+    assert h["ci_high_price"] == pytest.approx(100 * (1 + 1.645 * 0.05))
+    state = {c: np.zeros(3) for c in ("m_particles", "C_particles", "S_particles", "n_particles_state")}
+    pooled = run.pool_states([{**state, "weights": np.array([1.0, 0, 0]), "n_particles": 3}] * 2)
+    assert pooled["weights"].tolist() == [0.5, 0, 0, 0.5, 0, 0] and pooled["n_particles"] == 6

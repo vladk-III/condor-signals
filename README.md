@@ -17,8 +17,12 @@ This repo is public, so the signals and history are too.
 
 **TRADE** means both rules pass: the notebook's ✓ flag, and Reward/Risk ≥ 0.11.
 
-**One difference from the notebook:** BPS training leaves out forecasts beyond 10
-expected moves (`DROP_IMPOSSIBLE_FORECASTS` in `engine/run.py`).
+**Differences from the notebook** (all in `engine/run.py`):
+
+- BPS training leaves out forecasts beyond 10 expected moves.
+- A week's first saved forecast is kept, and weekly BPS training leaves out
+  forecasts saved on or after the day of the outcome.
+- Each blend pools 16 BPS runs with different random seeds.
 
 ## Setup (once)
 
