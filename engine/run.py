@@ -52,6 +52,23 @@ LEG_ORDER = [("Long Put", "BUY", "PUT"), ("Short Put", "SELL", "PUT"),
 STRATEGIES = p.PERF_STRATEGIES[:-1] + [("rr_floor", f"Reward/Risk ≥ {RR_FLOOR:.2f}")] + p.PERF_STRATEGIES[-1:]
 
 
+# Rows whose two prices aren't comparable, so the "move" between them never
+# happened. ETHA had a 1-for-3 reverse split on 2026-10-06 ($20.58 -> $61.35).
+BAD_ROWS = {("ETHA", "end_of_week", "2026-10-05")}
+
+
+def without_bad_rows(d):
+    if d.empty:
+        return d
+    bad = [k in BAD_ROWS for k in zip(d["ticker"], d["horizon"], d["period_key"].astype(str))]
+    return d[~np.array(bad)].reset_index(drop=True)
+
+
+# Neither the models, the blend nor the accuracy scores see them.
+_notebook_dataset, _notebook_graded = p.build_pooled_dataset, p.graded_predictions
+p.build_pooled_dataset = lambda group: without_bad_rows(_notebook_dataset(group))
+p.graded_predictions = lambda: without_bad_rows(_notebook_graded())
+
 _notebook_training_series = p.build_bps_training_series
 
 
@@ -125,7 +142,33 @@ def seed_spread(histories):
     return gap(mean), gap(sd)
 
 
+_calendar_days = p.trading_days_after
+
+
+def days_to_forget(training_df):
+    """The k in the filter's C / beta^k and n * delta^k. The notebook counts
+    every trading day since the last forecast or outcome, so weeks with no
+    forecasts wipe the blend's memory although it learned nothing in them.
+    Here a stretch with no forecast awaiting its outcome counts as one day;
+    while one is open (Monday to Friday, say) every trading day still counts."""
+    spans = set(zip(training_df["period_key"].astype(str), training_df["outcome_date"].astype(str)))
+
+    def k(last, date):
+        days = _calendar_days(last, date)
+        waiting = any(made <= str(last) and str(date) <= due for made, due in spans)
+        return days if waiting else min(days, 1)
+    return k
+
+
 def particle_filter(training_df, **kwargs):
+    p.trading_days_after = days_to_forget(training_df)   # the filter's only use of it is k
+    try:
+        return pooled_filter(training_df, **kwargs)
+    finally:
+        p.trading_days_after = _calendar_days
+
+
+def pooled_filter(training_df, **kwargs):
     runs = [_notebook_particle_filter(training_df, **{**kwargs, "seed": 42 + i,
                                                       "progress_job": None if i else kwargs.get("progress_job")})
             for i in range(BPS_RUNS)]

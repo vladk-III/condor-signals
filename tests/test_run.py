@@ -155,3 +155,30 @@ def test_pooling_averages_runs_and_adds_their_disagreement():
     state = {c: np.zeros(3) for c in ("m_particles", "C_particles", "S_particles", "n_particles_state")}
     pooled = run.pool_states([{**state, "weights": np.array([1.0, 0, 0]), "n_particles": 3}] * 2)
     assert pooled["weights"].tolist() == [0.5, 0, 0, 0.5, 0, 0] and pooled["n_particles"] == 6
+
+
+def test_weeks_without_forecasts_count_as_one_day_of_forgetting():
+    daily = pd.DataFrame({"period_key": ["2026-11-16", "2026-11-17", "2026-12-30"],
+                          "outcome_date": ["2026-11-17", "2026-11-18", "2026-12-31"]})
+    k = run.days_to_forget(daily)
+    assert (k("2026-11-16", "2026-11-17"), k("2026-11-17", "2026-11-18")) == (1, 1)   # as before
+    assert run._calendar_days("2026-11-18", "2026-12-30") == 28 and k("2026-11-18", "2026-12-30") == 1
+    assert k("2026-12-31", "2026-12-31") == 0
+    weekly = run.days_to_forget(pd.DataFrame({"period_key": ["2026-10-26", "2026-11-16"],
+                                              "outcome_date": ["2026-10-30", "2026-11-20"]}))
+    assert (weekly("2026-10-26", "2026-10-30"), weekly("2026-10-30", "2026-11-16")) == (4, 1)
+
+
+def test_filter_uses_the_gap_rule_and_puts_the_calendar_back(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(run, "pooled_filter", lambda d, **_: seen.update(k=p.trading_days_after("2026-11-17", "2026-12-30")))
+    run.particle_filter(pd.DataFrame({"period_key": ["2026-11-16", "2026-12-30"],
+                                      "outcome_date": ["2026-11-17", "2026-12-31"]}))
+    assert seen["k"] == 1 and p.trading_days_after("2026-11-17", "2026-12-30") == 29
+
+
+def test_split_week_is_left_out():
+    d = pd.DataFrame({"ticker": ["ETHA", "ETHA", "XOM"], "horizon": "end_of_week",
+                      "period_key": ["2026-10-05", "2026-10-12", "2026-10-05"]})
+    assert run.without_bad_rows(d)[["ticker", "period_key"]].values.tolist() == [["ETHA", "2026-10-12"], ["XOM", "2026-10-05"]]
+    assert run.without_bad_rows(pd.DataFrame()).empty

@@ -22,6 +22,10 @@ This repo is public, so the signals and history are too.
 - BPS training leaves out forecasts beyond 10 expected moves.
 - A week's first saved forecast is kept, and weekly BPS training leaves out
   forecasts saved on or after the day of the outcome.
+- BPS counts a stretch with no forecasts as one day of forgetting, not one per
+  trading day.
+- ETHA's week of 2026-10-05 is left out of training and accuracy: a 1-for-3
+  reverse split made it look like a 173% gain.
 - Each blend pools 16 BPS runs with different random seeds.
 
 ## Setup (once)
