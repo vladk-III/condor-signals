@@ -56,6 +56,31 @@ def test_json_has_no_nan():
                       allow_nan=False) == '{"a": null, "b": 1.5, "c": [null], "d": true}'
 
 
+def test_accuracy_scores_every_model_on_the_same_forecasts(monkeypatch):
+    def row(model, ticker, predicted, actual=101.0):
+        return {"model_name": model, "ticker": ticker, "horizon": "next_day", "period_key": "2026-12-29",
+                "outcome_date": "2026-12-30", "start_price": 100.0, "predicted_price": predicted,
+                "predicted_return": predicted / 100 - 1, "ci_low_price": 98.0, "ci_high_price": 102.0,
+                "actual_price": actual}
+    monkeypatch.setattr(p, "graded_predictions_with_bps", lambda: pd.DataFrame([
+        row(p.BPS_MODEL_NAME, "SPY", 100.5), row(p.BPS_MODEL_NAME, "QQQ", 99.5, 97.0),
+        row("Hierarchical", "SPY", 98.0), row("Hierarchical", "QQQ", 101.0, 97.0),
+        row("Hierarchical", "TSLA", 500.0), row(p.BPS_MODEL_NAME, "IWM", 101.0), row("GP", "IWM", 101.0), row("GP", "SPY", 101.0), row("GP", "QQQ", 97.0, 97.0)]))
+    made = {"SPY": "2026-12-29T15:00:00+00:00", "QQQ": "2026-12-30T01:00:00+00:00",   # 8pm ET the evening before
+            "IWM": "2026-12-30T15:00:00+00:00"}
+    monkeypatch.setattr(p, "read_table", lambda _: pd.DataFrame(
+        [{"ticker": t, "horizon": "next_day", "period_key": "2026-12-29", "run_timestamp": at}
+         for t, at in made.items()]))
+    out = run.forecast_accuracy()["next_day"]
+    assert (out["left_out"], out["periods"]) == (1, 1)   # IWM was logged on its outcome day
+    bps, hier, gp, still = out["models"]
+    assert (bps["n"], bps["error"], bps["direction"], bps["inside"]) == (2, pytest.approx(0.015), 1.0, 0.5)
+    assert (hier["n"], hier["error"], hier["direction"]) == (2, pytest.approx(0.035), 0.0)   # TSLA has no blend
+    assert gp["error"] == pytest.approx(0)
+    assert still["error"] == pytest.approx(0.02)
+    assert [t["name"] for t in out["tickers"]] == ["SPY", "QQQ"]
+
+
 def test_logged_condor_is_settled_and_tracked():
     c = condor(0.60)
     shadow = {**condor(0.90), "model_name": p._coverage_model_name(0.7, p.IC_TRADE_MODEL),

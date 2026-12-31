@@ -47,7 +47,19 @@ export type Trade = {
   strikes: [number, number, number, number]; credit: number; max_loss: number; reward_risk: Num; close: Num;
   pnl: Num; split: boolean;
 };
-export type Performance = { updated: string; rr_floor: number; views: Record<string, View>; trades: Trade[] };
+/** Errors are a share of the starting price. "No change" has no direction or range. */
+export type Accuracy = { name: string; n: number; error: Num; direction?: Num; inside?: Num; no_change?: Num };
+export type HorizonAccuracy = {
+  label: string; left_out: number; periods: number; models: Accuracy[]; tickers: Accuracy[];
+  forecasts: {
+    ticker: string; date: string; outcome_date: string; start: number; predicted: number; actual: number;
+    range: [number, number];
+  }[];
+};
+export type Performance = {
+  updated: string; rr_floor: number; views: Record<string, View>; trades: Trade[];
+  accuracy?: Record<string, HorizonAccuracy>;
+};
 export type Run = {
   id: number; status: string; conclusion: string | null; display_title: string; event: string;
   run_started_at: string; updated_at: string; html_url: string;

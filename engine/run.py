@@ -236,6 +236,61 @@ def stats(d):
     return {**st, "risk": float(d["risk"].mean()), "max_drawdown": float((cum - peak).min())}
 
 
+def error_stats(d):
+    """Forecast vs actual moves, both as a share of the starting price."""
+    error, moved = (d["predicted_return"] - d["actual_return"]).abs(), d["actual_return"] != 0
+    inside = d["actual_price"].between(d["ci_low_price"], d["ci_high_price"])
+    return {"n": len(d), "error": float(error.mean()),
+            "direction": float((d["predicted_return"] > 0).eq(d["actual_return"] > 0)[moved].mean()),
+            "inside": float(inside.mean())}
+
+
+def logged_too_late(d):
+    """True where the saved forecast was made on or after its outcome's day.
+    Each Friday's run overwrites Monday's weekly forecast with one trained on
+    that Friday's price, so it isn't a forecast at all."""
+    log = p.read_table(p.PRED_LOG_CSV)
+    key = ["ticker", "horizon", "period_key"]
+    made = pd.to_datetime(log["run_timestamp"], format="mixed", utc=True).dt.tz_convert(p.ET)
+    made = made.dt.strftime("%Y-%m-%d").groupby([log[k].astype(str) for k in key]).max()
+    made = made.reindex(pd.MultiIndex.from_frame(d[key].astype(str))).to_numpy(dtype=object)
+    return pd.Series(made, d.index).fillna("") >= d["outcome_date"].astype(str)
+
+
+def forecast_accuracy(limit=100):
+    """How close the forecasts came, per horizon. Every BPS forecast here was
+    made before its outcome was known. All models are scored on the same
+    forecasts, next to the simplest guess: that the price won't move."""
+    graded = p.graded_predictions_with_bps()
+    if graded.empty:
+        return {}
+    key = ["ticker", "horizon", "period_key"]
+    graded = graded.drop_duplicates(["model_name", *key], keep="last").copy()
+    graded["actual_return"] = graded["actual_price"] / graded["start_price"] - 1
+    out = {}
+    for horizon in p.BPS_HORIZONS:
+        d = graded[graded["horizon"] == horizon]
+        bps = d[d["model_name"] == p.BPS_MODEL_NAME]
+        late = logged_too_late(bps)
+        bps = bps[~late]
+        if bps.empty:
+            continue
+        d = d.merge(bps[key], on=key)
+        still = {"name": "No change", "n": len(bps), "error": float(bps["actual_return"].abs().mean())}
+        latest = bps.sort_values(["period_key", "ticker"], ascending=[False, True]).head(limit)
+        out[horizon] = {
+            "label": p.HORIZON_LABELS[horizon], "left_out": int(late.sum()),
+            "periods": bps["period_key"].nunique(),
+            "models": [{"name": m, **error_stats(d[d["model_name"] == m])}
+                       for m in (p.BPS_MODEL_NAME, *p.BPS_CORE_AGENTS)] + [still],
+            "tickers": sorted(({"name": t, **error_stats(g), "no_change": float(g["actual_return"].abs().mean())}
+                               for t, g in bps.groupby("ticker")), key=lambda r: r["error"]),
+            "forecasts": [{"ticker": r.ticker, "date": r.period_key, "outcome_date": r.outcome_date,
+                           "start": r.start_price, "predicted": r.predicted_price, "actual": r.actual_price,
+                           "range": [r.ci_low_price, r.ci_high_price]} for r in latest.itertuples()]}
+    return out
+
+
 def performance_json():
     graded = p.graded_iron_condor_log()
     trades = p.performance_trades(graded, p.IC_TRADE_MODEL) if not graded.empty else pd.DataFrame()
@@ -256,6 +311,7 @@ def performance_json():
             view["dte"] = [{"name": k, **stats(g)} for k, g in d.groupby(d["dte"].map(p._dte_label))]
         views[level] = view
     write_json(PERFORMANCE_JSON, {"updated": now_iso(), "rr_floor": RR_FLOOR, "views": views,
+                                  "accuracy": forecast_accuracy(),
                                   "trades": track_record(graded)})
 
 
@@ -336,6 +392,7 @@ def quotes():
 
 def close():
     sync()
+    p.train_bps_blend(**BPS_SETTINGS)   # grades the forecasts; fast, and needs no other models
     performance_json()
 
 

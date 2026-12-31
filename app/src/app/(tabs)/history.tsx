@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Curve } from '@/components/Curve';
+import { ForecastAccuracy } from '@/components/ForecastAccuracy';
 import { Card, Chips, Facts, Heading, Muted, Screen } from '@/components/ui';
-import type { Stats, Trade } from '@/lib/api';
+import type { Performance, Stats, Trade } from '@/lib/api';
 import { day, gain, money, pct, price } from '@/lib/format';
 import { useStore } from '@/lib/store';
 import { colors } from '@/lib/theme';
@@ -39,18 +40,18 @@ function TradeRow({ t }: { t: Trade }) {
   );
 }
 
-export default function History() {
-  const { performance } = useStore();
+function Condors({ performance }: { performance: Performance }) {
   const [level, setLevel] = useState('traded');
   const [rule, setRule] = useState('rr_floor');
   const [all, setAll] = useState(false);
-  const view = performance?.views[level];
-  if (!performance || !view) return <Screen title="History"><Muted>No history yet.</Muted></Screen>;
+  const view = performance.views[level];
+  if (!view) return <Muted>No history yet.</Muted>;
 
   const picked = view.strategies.find((s) => s.rule === rule);
   const trades = all ? performance.trades : performance.trades.slice(0, 20);
   return (
-    <Screen title="History" subtitle="Per contract, at the estimated fill, held to the 4:00pm close on expiry.">
+    <>
+      <Muted>Per contract, at the estimated fill, held to the 4:00pm close on expiry.</Muted>
       <Chips
         options={Object.entries(performance.views).map(([value, v]) => ({ value, label: v.label }))}
         value={level} onChange={setLevel}
@@ -101,6 +102,22 @@ export default function History() {
           </Pressable>
         ) : null}
       </Card>
+    </>
+  );
+}
+
+export default function History() {
+  const { performance } = useStore();
+  const [tab, setTab] = useState<'condors' | 'forecasts'>('condors');
+  return (
+    <Screen title="History">
+      <Chips
+        options={[{ value: 'condors', label: 'Condors' }, { value: 'forecasts', label: 'Forecast accuracy' }]}
+        value={tab} onChange={setTab}
+      />
+      {!performance ? <Muted>No history yet.</Muted>
+        : tab === 'condors' ? <Condors performance={performance} />
+          : <ForecastAccuracy accuracy={performance.accuracy ?? {}} />}
     </Screen>
   );
 }
